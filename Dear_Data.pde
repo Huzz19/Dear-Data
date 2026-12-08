@@ -1,10 +1,10 @@
 import java.util.Collections;
 
 // Reads workouts.csv (columns: Type, Length, Date), sorts by date,
-// and draws one shape per workout in a grid, read left to right, top to bottom.
-// Chest = circle, Arms = square, Legs = triangle
-// Shape size scales with workout length (minutes).
-// Hover over a shape to see its exact length.
+// and draws one barbell per workout in a grid, read left to right, top to bottom.
+// Plate colour: Chest = red, Arms = blue, Legs = green
+// Plate size scales with workout length (minutes).
+// Hover over a barbell to see its exact length and watch it lift.
 
 ArrayList<Workout> workouts = new ArrayList<Workout>();
 int skipped = 0;
@@ -18,7 +18,18 @@ int cols = 6;
 int rows;
 float cellW, cellH;
 float topMargin = 110;
-float labelH = 18;  // room under each shape for its date
+float labelH = 18;  // room under each barbell for its date
+
+// Barbell geometry (proportions are fractions of the barbell's total width)
+float barW;                   // total barbell width, set in setup
+float barThickFrac = 0.05;    // thickness of the bar
+float plateXFrac   = 0.28;    // plate centre, distance from barbell centre
+float plateTFrac   = 0.12;    // plate thickness
+float collarTFrac  = 0.04;    // collar thickness
+
+// Hover animation
+float liftHeight = 10;    // how far the barbell rises, in pixels
+float repSpeed = 0.08;    // higher = faster reps
 
 String[] months = {"jan", "feb", "mar", "apr", "may", "jun",
                    "jul", "aug", "sep", "oct", "nov", "dec"};
@@ -28,6 +39,8 @@ class Workout implements Comparable<Workout> {
   float minutes;
   int month, day;
   String label;
+  float hoverFrames = 0;   // how long this barbell has been hovered
+  float liftWeight = 0;    // 0 = resting, 1 = fully lifting (eases in and out)
 
   Workout(String kind, float minutes, int month, int day, String label) {
     this.kind = kind;
@@ -43,7 +56,7 @@ class Workout implements Comparable<Workout> {
 }
 
 void setup() {
-  size(800, 720);
+  size(1200, 900);
   textAlign(CENTER);
   textSize(16);
   rectMode(CENTER);
@@ -92,19 +105,13 @@ void setup() {
   // Chronological order (stable, so same-day workouts keep file order)
   Collections.sort(workouts);
 
-  // Size the grid cells, then size shapes to fit inside them so nothing overlaps
+  // Size the grid cells, then size plates to fit inside them so nothing overlaps
   rows = max(1, ceil(workouts.size() / (float) cols));
   cellW = width / (float) cols;
   cellH = (height - topMargin - 10) / rows;
-  maxSize = min(cellW, cellH - labelH) - 12;
+  barW = cellW - 20;                              // every barbell is the same width
+  maxSize = min(cellW, cellH - labelH) - 20;      // tallest plate, with headroom to lift
   minSize = maxSize * 0.35;
-
-  noLoop();  // redraws only when the mouse moves (see mouseMoved)
-}
-
-// Redraw whenever the mouse moves so hover effects update
-void mouseMoved() {
-  redraw();
 }
 
 // Parses "05-Sep" into {month (1-12), day}. Returns null if it can't.
@@ -146,12 +153,29 @@ void draw() {
     float cy = cellTop + (cellH - labelH) / 2;
     float s = sizeFor(w.minutes);
 
-    boolean over = isOver(w.kind, cx, cy, s, mouseX, mouseY);
+    // Hit-test at the resting position so the barbell can't dodge the mouse
+    boolean over = isOver(cx, cy, s, mouseX, mouseY);
     if (over) hovered = i;
 
-    drawShape(w.kind, cx, cy, s, over);
+    // Animate: ease the lift in while hovered, ease it out afterwards
+    if (over) {
+      w.hoverFrames += 1;
+      w.liftWeight = lerp(w.liftWeight, 1, 0.2);
+    } else {
+      w.liftWeight = lerp(w.liftWeight, 0, 0.15);
+      if (w.liftWeight < 0.01) {
+        w.liftWeight = 0;
+        w.hoverFrames = 0;   // next hover starts a fresh rep
+      }
+    }
 
-    // Date label under the shape
+    // One rep: smooth up, smooth back down, repeating while hovered
+    float rep = (1 - cos(w.hoverFrames * repSpeed)) / 2;
+    float lift = -rep * liftHeight * w.liftWeight;
+
+    drawBarbell(w.kind, cx, cy + lift, s, barW, over);
+
+    // Date label under the barbell
     fill(90);
     textSize(12);
     text(w.label, cx, cellTop + cellH - 4);
@@ -166,7 +190,7 @@ void draw() {
   }
   text(msg, width / 2, 30);
   if (workouts.size() > 0) {
-    text("Size = length (" + nf(minTime, 0, 0) + " to " + nf(maxTime, 0, 0) + " min)", width / 2, 55);
+    text("Plate size = length (" + nf(minTime, 0, 0) + " to " + nf(maxTime, 0, 0) + " min)", width / 2, 55);
   }
 
   drawLegend();
@@ -180,7 +204,7 @@ void draw() {
   }
 }
 
-// Maps a workout length to a shape size
+// Maps a workout length to a plate height
 float sizeFor(float t) {
   if (maxTime == minTime) {
     return (minSize + maxSize) / 2;  // all workouts same length
@@ -188,23 +212,19 @@ float sizeFor(float t) {
   return map(t, minTime, maxTime, minSize, maxSize);
 }
 
-// Is the point (px, py) inside the shape centered at (x, y) with size s?
-boolean isOver(String kind, float x, float y, float s, float px, float py) {
+// Is the point (px, py) over the barbell centred at (x, y) with plate height s?
+// Counts as a hit if it's on either plate or on the bar itself.
+boolean isOver(float x, float y, float s, float px, float py) {
   float dx = px - x;
   float dy = py - y;
 
-  if (kind.equals("chest")) {
-    return dx * dx + dy * dy <= (s / 2) * (s / 2);
-  } else if (kind.equals("arms")) {
-    return abs(dx) <= s / 2 && abs(dy) <= s / 2;
-  } else if (kind.equals("legs")) {
-    // Triangle: apex at the top, widening linearly to the base
-    float top = y - s / 2;
-    if (py < top || py > y + s / 2) return false;
-    float halfWidth = ((py - top) / s) * (s / 2);
-    return abs(dx) <= halfWidth;
-  }
-  return false;
+  float plateX = barW * plateXFrac;
+  float plateT = barW * plateTFrac;
+
+  boolean onBar = abs(dx) <= barW / 2 && abs(dy) <= max(barW * barThickFrac, 3) * 0.8;
+  boolean onPlate = abs(abs(dx) - plateX) <= plateT / 2 && abs(dy) <= s / 2;
+
+  return onBar || onPlate;
 }
 
 String formatMinutes(float m) {
@@ -260,38 +280,63 @@ void drawLegend() {
   float y = 85;
   float spacing = 140;
   float startX = width / 2 - spacing;
+  float legendBarW = 70;
 
-  drawShape("chest", startX, y, 20, false);
-  drawShape("arms", startX + spacing, y, 20, false);
-  drawShape("legs", startX + spacing * 2, y, 20, false);
+  drawBarbell("chest", startX, y, 20, legendBarW, false);
+  drawBarbell("arms", startX + spacing, y, 20, legendBarW, false);
+  drawBarbell("legs", startX + spacing * 2, y, 20, legendBarW, false);
 
   fill(0);
   textAlign(LEFT, CENTER);
   textSize(14);
-  text("Chest", startX + 18, y);
-  text("Arms", startX + spacing + 18, y);
-  text("Legs", startX + spacing * 2 + 18, y);
+  text("Chest", startX + 48, y);
+  text("Arms", startX + spacing + 48, y);
+  text("Legs", startX + spacing * 2 + 48, y);
   textAlign(CENTER, BASELINE);
   textSize(16);
 }
 
-void drawShape(String kind, float x, float y, float s, boolean highlight) {
+// Draws a barbell centred at (x, y). s = plate height, bw = total barbell width.
+// Colour of the plates shows the muscle group.
+void drawBarbell(String kind, float x, float y, float s, float bw, boolean highlight) {
+  float barThick = max(bw * barThickFrac, 3);
+  float plateX = bw * plateXFrac;
+  float plateT = bw * plateTFrac;
+  float collarT = bw * collarTFrac;
+
+  noStroke();
+
+  // Bar (the grip section runs the full width underneath the sleeves)
+  fill(120);
+  rect(x, y, bw, barThick);
+
+  // Sleeves: slightly thicker section from each plate's inner edge to the bar end
+  float sleeveInner = plateX - plateT / 2;
+  float sleeveW = bw / 2 - sleeveInner;
+  float sleeveCx = sleeveInner + sleeveW / 2;
+  fill(165);
+  rect(x - sleeveCx, y, sleeveW, barThick * 1.6);
+  rect(x + sleeveCx, y, sleeveW, barThick * 1.6);
+
+  // Plates
+  if (kind.equals("chest")) {
+    fill(230, 80, 80);
+  } else if (kind.equals("arms")) {
+    fill(80, 140, 230);
+  } else {
+    fill(90, 190, 110);
+  }
   if (highlight) {
     stroke(0);
     strokeWeight(2);
-  } else {
-    noStroke();
   }
-
-  if (kind.equals("chest")) {
-    fill(230, 80, 80, 200);
-    ellipse(x, y, s, s);
-  } else if (kind.equals("arms")) {
-    fill(80, 140, 230, 200);
-    rect(x, y, s, s);
-  } else if (kind.equals("legs")) {
-    fill(90, 190, 110, 200);
-    triangle(x, y - s / 2, x - s / 2, y + s / 2, x + s / 2, y + s / 2);
-  }
+  rect(x - plateX, y, plateT, s, 3);
+  rect(x + plateX, y, plateT, s, 3);
   noStroke();
+
+  // Collars, just outside each plate
+  float collarCx = plateX + plateT / 2 + collarT / 2;
+  fill(60);
+  rect(x - collarCx, y, collarT, barThick * 2.6);
+  rect(x + collarCx, y, collarT, barThick * 2.6);
 }
